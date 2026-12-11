@@ -18,5 +18,6 @@ forestcloud inspect FILE.laz
 - `rust-proto/` - Rust prototype of the hot stages and the stem detector (benchmarking only, not a full port)
 - Tests: `python -m pytest -q` (set `FORINSTANCE_DIR` to the FOR-instance dataset root to include its real-data test)
 
-Status: working prototype. See `docs/RUST_DESIGN.md` for measured results and known limitations. No license has been
-chosen yet.
+Status: working prototype. See `docs/RUST_DESIGN.md` for measured results and known limitations.
+
+Licensed under the Apache License 2.0 - see [LICENSE](LICENSE). Copyright 2026 Flamers.

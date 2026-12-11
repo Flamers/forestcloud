@@ -77,3 +77,16 @@ def test_candidate_spill_roundtrip_without_pickle(tmp_path):
     out = tiling._load_cands(p)
     assert [c.x for c in out] == [10.5, 11.5] and out[1].review is None
     assert np.array_equal(out[0].review["x"], rev["x"])
+
+
+def test_tiled_keeps_every_point_when_buffer_exceeds_half_tile(tmp_path):
+    """Regression: with buffer > tile/2 the scan only spilled a point to its two corner cells and lost the rest."""
+    src = make_laz(tmp_path / "s.laz", n=20_000, extent=30.0)
+    cfg = Config(stems_enable=False, thin_voxel_cm=0.01)
+    whole = tmp_path / "w.copc.laz"
+    assert pipeline.process_file(str(src), str(whole), cfg)["status"] == "ok"
+    tp = T.TileParams(buffer_m=20, tile_m=15, tmp_dir=str(tmp_path / "tmp"))
+    tp_plan = T.make_plan(str(src), str(tmp_path / "t.copc.laz"), cfg, tp, 2**30, T.TILE_BYTES_PER_POINT, 4)
+    assert tp_plan["B"] > tp_plan["T"] / 2          # the situation under test
+    r = T.run_tiled_inline(str(src), str(tmp_path / "t.copc.laz"), cfg, tp, per_worker_bytes=2**30, cpus=4)
+    assert r["n_out"] == len(laspy.read(str(whole)))

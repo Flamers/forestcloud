@@ -266,13 +266,14 @@ def scan_range(plan: dict, k: int) -> dict:
             cx, cy = _cell(x, x0, T), _cell(y, y0, T)
             xl, xh = _cell(x - B, x0, T), _cell(x + B, x0, T)
             yl, yh = _cell(y - B, y0, T), _cell(y + B, y0, T)
-            for xa, xfirst in ((xl, True), (xh, False)):
-                for ya, yfirst in ((yl, True), (yh, False)):
-                    sel = np.ones(len(rec), bool)
-                    if not xfirst:
-                        sel &= xh != xl
-                    if not yfirst:
-                        sel &= yh != yl
+            # every cell in [cell(x-B), cell(x+B)] needs the point; the span exceeds 2 cells when B > T/2, so loop
+            # over the offsets instead of assuming only the two corner cells (that dropped points for B > T/2)
+            nsx, nsy = int((xh - xl).max()) + 1, int((yh - yl).max()) + 1
+            for dxo in range(nsx):
+                xa = xl + dxo
+                for dyo in range(nsy):
+                    ya = yl + dyo
+                    sel = (xa <= xh) & (ya <= yh)
                     sel &= (xa >= 0) & (ya >= 0)
                     if not sel.any():
                         continue

@@ -211,3 +211,32 @@ sparse ULS/ALS) are no longer searched for - lower `stem_col_min_pts` for such d
 Python 2.7 s -> **Rust 1.06 s** (was 74.2 s without the gate); whole Rust run (read, clean, stems) 7.8 s, peak 650 MB.
 FOR-instance CULS1 / NIBIO12 / SCION31 / NIBIO1: Rust candidate lists identical with and without the gate (11 / 92 / 39 / 94).
 Stem stage on those plots is unchanged at 0.07-0.78 s (about 2.2x faster than Python in aggregate).
+
+## Rust port of the prototyped modules (complete)
+
+`rust-proto/` now holds a module-for-module port of the Python cleaning stages. It reads LAS/LAZ and runs
+drop-noise -> missed noise -> TIN ground (+ missed-ground relabel and rebuild) -> true-ground HAG -> clip ->
+stems -> thinning, and writes a JSON stage report, stem CSV/GeoJSON/review CSV and an optional raw dump.
+
+    fcproto run FILE.laz -o PREFIX [--set key=value]... [--read-threads N] [--dump] [--quiet]
+
+`--set` takes the Python `Config` names (`noise_classes=`, `thin_voxel_cm=2`, `thin_mode=adaptive`, `stems_enable=false`, ...).
+
+| module | Python source | notes |
+|---|---|---|
+| `config.rs`, `cloud.rs`, `lasio.rs` | config, cloud, lasio | CRS-unit detection (WKT, VERT_CS, GeoKey 3076); parallel LAZ chunk decode |
+| `noise.rs`, `knn.rs` | noise | LOW / ISO / STAT rules, density-adaptive voxel, vertical-support protection, classes 9/17/20 protected |
+| `ground.rs` | ground | TIN surface, missed-ground relabel + rebuild, HAG in metres, clip |
+| `thin.rs` | thin | uniform + adaptive pyramid, ground/non-ground split, keep classes, absolute-origin grid, core bounds |
+| `stems.rs` | stems | detector + column prefilter, core bounds, review-cylinder export |
+
+Parity (tile 46123F8116, 17.85 M points): drop-noise 409,017 (identical); missed-noise removes 455 vs Python 461
+(low 390 and isolated 33 identical, statistical 32 vs 38, because the reference windows come from a different RNG);
+relabelled ground 7,268,681 (identical); clip 6 (identical); thinned output 17,439,285 vs 17,439,279 (the 6-point
+noise difference). CULS plot 1: output 1,802,540 points (identical) and 10 stems, 9 within 0.3 m of the Python ones.
+Whole pipeline on the tile: ~12 s and 1.7 GB peak in Rust, one thread, versus ~54 s and ~1.8 GB in Python.
+
+Known differences: nearest-fill of the DEM uses a BFS instead of the exact EDT; the reference-window sampling uses
+its own RNG, so results are deterministic but not bit-identical to numpy's.
+Still Python-only: the COPC writer, tiling/stitching, the parallel multi-file runner and the review LAZ output.
+Run `cargo test --release` in `rust-proto/` for the 18 unit tests.

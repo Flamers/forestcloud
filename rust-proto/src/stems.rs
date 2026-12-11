@@ -7,11 +7,8 @@
 use std::f64::consts::PI;
 
 const N_SECT: usize = 36;
-pub static T_HOUGH: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
-pub static T_REFINE: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
-pub static T_VOTE: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
-pub static T_PEAK: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 
+#[derive(Clone, Debug)]
 pub struct Params {
     pub slice_min: f64,
     pub slice_max: f64,
@@ -39,6 +36,7 @@ pub struct Params {
     pub b_max_dbh: f64,
     pub pts_per_m: f64,
     pub col_min_pts: f64,
+    pub review_max_pts: usize,
 }
 impl Default for Params {
     fn default() -> Self {
@@ -46,7 +44,7 @@ impl Default for Params {
             slice_min: 0.5, slice_max: 3.0, bin: 0.5, cell: 0.03, min_bins: 3, min_arc: 0.30, min_ring: 12,
             track_max: 12.0, hough_min: 0.22, max_lean: 15.0, min_dbh: 0.30, max_dbh: 3.0, min_score: 0.4,
             multipass: true, hough_min_b: 0.15, cell_b: 0.05, min_cont: 0.5, min_cont_b: 0.7, gate: 14.0,
-            gate_b: 24.0, gate_vert: 8.0, b_max_interior: 0.30, b_min_arc: 0.40, b_max_dbh: 1.2, pts_per_m: 25.0, col_min_pts: 8.0,
+            gate_b: 24.0, gate_vert: 8.0, b_max_interior: 0.30, b_min_arc: 0.40, b_max_dbh: 1.2, pts_per_m: 25.0, col_min_pts: 8.0, review_max_pts: 20000,
         }
     }
 }
@@ -55,11 +53,14 @@ impl Default for Params {
 pub struct Cand {
     pub x: f64, pub y: f64, pub dbh: f64, pub score: f64, pub n: usize, pub rmse: f64, pub cov: f64,
     pub lean: f64, pub nbins: usize, pub extent: f64, pub pass: char,
-    r: f64,
+    pub z_base: f64, pub interior: f64, pub continuity: f64,
+    /// indices (into `Win::src`, i.e. original cloud rows) of the points inside the stem cylinder, for human review
+    pub review: Vec<u32>,
+    r: f64, ax: f64, ay: f64, bx: f64, by: f64, h_top: f64,
 }
 
 /// window points (HAG -0.5..track_max, non-ground), local metres
-pub struct Win { pub x: Vec<f64>, pub y: Vec<f64>, pub z: Vec<f64>, pub h: Vec<f64> }
+pub struct Win { pub x: Vec<f64>, pub y: Vec<f64>, pub z: Vec<f64>, pub h: Vec<f64>, pub src: Vec<u32> }
 
 // ------------------------------------------------------------------ rng (xorshift64*)
 struct Rng(u64);
@@ -211,7 +212,6 @@ fn hough_block(px: &[f64], py: &[f64], x0f: f64, y0f: f64, wxf: f64, wyf: f64, g
             }
         }
         if cells.len() < 8 { continue; }
-        let tv = std::time::Instant::now();
         let mut best = vec![-1.0f32; w * h];
         let mut bidx = vec![0u16; w * h];
         let mut acc = vec![0f32; w * h];
@@ -231,8 +231,6 @@ fn hough_block(px: &[f64], py: &[f64], x0f: f64, y0f: f64, wxf: f64, wyf: f64, g
             }
             for i in 0..w * h { if acc[i] > best[i] { best[i] = acc[i]; bidx[i] = ri as u16; } }
         }
-        T_VOTE.fetch_add(tv.elapsed().as_nanos() as u64, std::sync::atomic::Ordering::Relaxed);
-        let tp = std::time::Instant::now();
         let nms = ((rad[0] * 1.2 / cell).round().max(3.0) as usize) | 1;
         let hw = (nms / 2) as i64;
         let thr32 = thr as f32;
@@ -249,7 +247,6 @@ fn hough_block(px: &[f64], py: &[f64], x0f: f64, y0f: f64, wxf: f64, wyf: f64, g
             }}
             if is_max { pk.push((cx, cy, rad[bidx[y * w + x] as usize], b as f64)); }
         }}
-        T_PEAK.fetch_add(tp.elapsed().as_nanos() as u64, std::sync::atomic::Ordering::Relaxed);
     }
     if pk.is_empty() { return pk; }
     pk.sort_by(|a, b| b.3.partial_cmp(&a.3).unwrap());
@@ -469,8 +466,8 @@ fn column_gate(qxs: &[f64], qys: &[f64], bid: &[usize], nb: usize, gnx: usize, g
     dil
 }
 
-pub fn detect(w: &Win, p: &Params) -> Vec<Cand> {
-    let t_all = std::time::Instant::now();
+pub fn detect(w: &Win, p: &Params, core_in: Option<(f64, f64, f64, f64)>) -> Vec<Cand> {
+    let core_all = core_in.unwrap_or((-1e18, -1e18, 1e18, 1e18));
     // slice points
     let sel: Vec<usize> = (0..w.h.len()).filter(|&i| w.h[i] >= p.slice_min && w.h[i] < p.slice_max).collect();
     if sel.len() < p.min_ring * 3 { return vec![]; }
@@ -505,17 +502,16 @@ pub fn detect(w: &Win, p: &Params) -> Vec<Cand> {
     let tg = p.gate_b.min(p.gate);
     if !(0..gnx * gny).any(|k| vert_ok[k] && thick[k] as f64 >= tg) { return vec![]; }
 
-    eprintln!("  [stems] gate done {:.3}", t_all.elapsed().as_secs_f64());
     // window grid
     let g = Grid::new(&w.x, &w.y, 1.0);
     let wgrid_pts = Win {
         x: g.order.iter().map(|&i| w.x[i]).collect(), y: g.order.iter().map(|&i| w.y[i]).collect(),
         z: g.order.iter().map(|&i| w.z[i]).collect(), h: g.order.iter().map(|&i| w.h[i]).collect(),
+        src: vec![],
     };
     // after reorder g.order must be identity for the sorted copy
     let g = Grid { order: (0..w.h.len()).collect(), ..g };
     let wsorted = wgrid_pts;
-    eprintln!("  [stems] grid done {:.3} (window pts {})", t_all.elapsed().as_secs_f64(), w.h.len());
 
     let run_pass = |binm: f64, min_bins_cfg: usize, thr: f64, cell0: f64, min_cont: f64, gate: f64| -> Vec<Cand> {
         let nb_bins = (((p.slice_max - p.slice_min) / binm).round() as usize).max(1);
@@ -553,9 +549,10 @@ pub fn detect(w: &Win, p: &Params) -> Vec<Cand> {
                 while xs < gnx {
                     let xe = (xs + t).min(gnx);
                     let any = (ys..ye).any(|y| (xs..xe).any(|x| act[y * gnx + x]));
-                    if any {
-                        let (cx0, cy0) = (qxm + xs as f64, qym + ys as f64);
-                        let (cx1, cy1) = (qxm + xe as f64, qym + ye as f64);
+                    let (cx0, cy0) = (qxm + xs as f64, qym + ys as f64);
+                    let (cx1, cy1) = (qxm + xe as f64, qym + ye as f64);
+                    let outside = cx1 <= core_all.0 || cx0 >= core_all.2 || cy1 <= core_all.1 || cy0 >= core_all.3;
+                    if any && !outside {
                         let (xlo, xhi) = (xs.saturating_sub(padc), (xe + padc).min(gnx));
                         let (ylo, yhi) = (ys.saturating_sub(padc), (ye + padc).min(gny));
                         let (mut px, mut py) = (Vec::new(), Vec::new());
@@ -564,19 +561,13 @@ pub fn detect(w: &Win, p: &Params) -> Vec<Cand> {
                             if ix >= xlo && ix < xhi && iy >= ylo && iy < yhi { px.push(bx[i]); py.push(by[i]); }
                         }
                         if px.len() >= p.min_ring {
-                            let t0 = std::time::Instant::now();
                             let pk = hough_block(&px, &py, cx0 - pad, cy0 - pad, (cx1 - cx0) + 2.0 * pad, (cy1 - cy0) + 2.0 * pad,
-                                                 &grp, (cx0, cy0, cx1, cy1), thr, 4000, pad);
-                            T_HOUGH.fetch_add(t0.elapsed().as_nanos() as u64, std::sync::atomic::Ordering::Relaxed);
-                            let t1 = std::time::Instant::now();
-                            let npk = pk.len();
+                                                 &grp, (cx0.max(core_all.0), cy0.max(core_all.1), cx1.min(core_all.2), cy1.min(core_all.3)), thr, 4000, pad);
                             for (pcx, pcy, pr, ps) in pk {
                                 if let Some(r) = refine(pcx, pcy, pr, &bgrid, &bsx, &bsy, p.min_ring, 12345, 150) {
                                     rows.push(Row { bin: b, cx: r.cx, cy: r.cy, r: r.r, rmse: r.rmse, cov: r.cov, n: r.n, intr: r.intr, hough: ps });
                                 }
                             }
-                            let _ = npk;
-                            T_REFINE.fetch_add(t1.elapsed().as_nanos() as u64, std::sync::atomic::Ordering::Relaxed);
                         }
                     }
                     xs += t;
@@ -584,7 +575,6 @@ pub fn detect(w: &Win, p: &Params) -> Vec<Cand> {
                 ys += t;
             }
         }
-        eprintln!("  [stems] pass rows {} at {:.3}", rows.len(), t_all.elapsed().as_secs_f64());
         if rows.is_empty() { return vec![]; }
         rows.retain(|c| c.cov >= p.min_arc * 0.8 && c.rmse <= 0.30 * c.r + 0.01 && c.intr <= 0.8 && c.r >= rmin * 0.9 && c.r <= rmax * 1.1);
         if rows.is_empty() { return vec![]; }
@@ -664,7 +654,8 @@ pub fn detect(w: &Win, p: &Params) -> Vec<Cand> {
             let dbh = 2.0 * pf.r;
             if dbh < p.min_dbh || dbh > p.max_dbh { continue; }
             let (cxh, cyh) = (pf.cx + bx * 1.3, pf.cy + by * 1.3);
-            let (sup, _zb) = track(pf.cx, pf.cy, bx, by, pf.r, &wsorted, &g, p.track_max, 0.25);
+            if !(cxh >= core_all.0 && cxh < core_all.2 && cyh >= core_all.1 && cyh < core_all.3) { continue; }
+            let (sup, zb) = track(pf.cx, pf.cy, bx, by, pf.r, &wsorted, &g, p.track_max, 0.25);
             let supported: Vec<bool> = sup.iter().map(|&s| s >= 3).collect();
             let hb = -0.5;
             let b15 = ((1.5 - hb) / 0.25) as usize;
@@ -694,7 +685,9 @@ pub fn detect(w: &Win, p: &Params) -> Vec<Cand> {
             if nb_bins == 1 && (pf.intr > p.b_max_interior || pf.cov < p.b_min_arc || dbh > p.b_max_dbh) { continue; }
             if pf.n < p.pts_per_m * pf.cov * 2.0 * PI * pf.r { continue; }
             if pf.cov < p.min_arc || pf.n < (p.min_ring * 2) as f64 || score < p.min_score { continue; }
-            out.push(Cand { x: cxh + qxm * 0.0, y: cyh, dbh, score, n: pf.n as usize, rmse: pf.rmse, cov: pf.cov, lean, nbins: nbm, extent, pass: if nb_bins > 1 { 'A' } else { 'B' }, r: pf.r });
+            let zbase = if zb.is_finite() { zb } else { let mut d: Vec<f64> = (0..w.z.len()).map(|i| w.z[i] - w.h[i]).collect(); d.sort_by(|a, b| a.partial_cmp(b).unwrap()); d[d.len() / 2] };
+            out.push(Cand { x: cxh, y: cyh, dbh, score, n: pf.n as usize, rmse: pf.rmse, cov: pf.cov, lean, nbins: nbm, extent, pass: if nb_bins > 1 { 'A' } else { 'B' },
+                            z_base: zbase, interior: pf.intr, continuity: cont, review: vec![], r: pf.r, ax: pf.cx, ay: pf.cy, bx, by, h_top });
         }
         out
     };
@@ -709,5 +702,28 @@ pub fn detect(w: &Win, p: &Params) -> Vec<Cand> {
         if keep.iter().all(|k| (d.x - k.x).hypot(d.y - k.y) > 1.0 * d.r.max(k.r) + 0.1) { keep.push(d); }
     }
     keep.sort_by(|a, b| a.x.partial_cmp(&b.x).unwrap().then(a.y.partial_cmp(&b.y).unwrap()));
+    if p.review_max_pts > 0 {
+        for d in keep.iter_mut() {
+            let hhi = (d.h_top + 0.25).min(p.track_max);
+            let rad = d.r + 0.12;
+            let (xa, xb, ya, yb) = g.range(d.ax + d.bx * 0.5 * (hhi - 0.5), d.ay + d.by * 0.5 * (hhi - 0.5), rad + d.bx.abs().max(d.by.abs()) * (hhi + 0.5) * 0.5);
+            let mut idx: Vec<u32> = Vec::new();
+            for gy in ya..=yb { for gx in xa..=xb {
+                let c = gy * g.nx + gx;
+                for jj in g.starts[c]..g.starts[c + 1] {
+                    let j = g.order[jj];
+                    let h = w.h[j];
+                    if h < -0.5 || h > hhi { continue; }
+                    if (w.x[j] - (d.ax + d.bx * h)).hypot(w.y[j] - (d.ay + d.by * h)) <= rad { idx.push(j as u32); }
+                }
+            }}
+            idx.sort_unstable();
+            if idx.len() > p.review_max_pts {
+                let n = idx.len();
+                idx = (0..p.review_max_pts).map(|t| idx[(t as f64 * (n - 1) as f64 / (p.review_max_pts - 1).max(1) as f64) as usize]).collect();
+            }
+            d.review = idx.into_iter().map(|j| w.src[j as usize]).collect();
+        }
+    }
     keep
 }

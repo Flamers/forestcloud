@@ -15,7 +15,7 @@ forestcloud inspect FILE.laz
 
 - `src/forestcloud/` - Python implementation (laspy, numpy, scipy, numba)
 - `docs/RUNNING.md` - usage and tuning; `docs/SPEC.md` - build spec; `docs/RUST_DESIGN.md` - Rust design, prototype benchmarks
-- `rust-proto/` - Rust prototype of the hot stages and the stem detector (benchmarking only, not a full port)
+- `rust-proto/` - Rust port of the cleaning stages (read, noise, ground/HAG, stems, thinning); no COPC writer or tiling yet
 - Tests: `python -m pytest -q` (set `FORINSTANCE_DIR` to the FOR-instance dataset root to include its real-data test)
 
 Status: working prototype. See `docs/RUST_DESIGN.md` for measured results and known limitations.

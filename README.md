@@ -10,12 +10,17 @@ memory-aware scheduling, tiling for files bigger than RAM, and `--shard i/n` for
 ```
 pip install -e .
 forestcloud run IN1.laz IN2.laz -o OUT_DIR
+forestcloud run IN.laz -o OUT_DIR --engine rust   # Rust compute (build rust-proto first)
 forestcloud inspect FILE.laz
 ```
 
+Two engines, chosen with `--engine python|rust` (default `python`). Both produce the same `.copc.laz`
+(the Rust engine computes with `fcproto`, and the Python writer produces the COPC) and both work with tiling.
+The Rust engine was about 4x faster on the compute stages in the prototype benchmarks. COPC writing is now the main remaining cost.
+
 - `src/forestcloud/` - Python implementation (laspy, numpy, scipy, numba)
 - `docs/RUNNING.md` - usage and tuning; `docs/SPEC.md` - build spec; `docs/RUST_DESIGN.md` - Rust design, prototype benchmarks
-- `rust-proto/` - Rust port of the cleaning stages (read, noise, ground/HAG, stems, thinning); no COPC writer or tiling yet
+- `rust-proto/` - Rust port of all cleaning stages (read, noise, ground/HAG, stems, thinning) as the `fcproto` binary: `cargo build --release` there; found via `$FORESTCLOUD_RUST_BIN`, `PATH` or `rust-proto/target/release`. No COPC writer yet (Python writes it)
 - Tests: `python -m pytest -q` (set `FORINSTANCE_DIR` to the FOR-instance dataset root to include its real-data test)
 
 Status: working prototype. See `docs/RUST_DESIGN.md` for measured results and known limitations.

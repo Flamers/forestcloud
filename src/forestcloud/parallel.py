@@ -413,7 +413,10 @@ def run_jobs(jobs, out_dir, cfg, workers: int | None = None, mem_budget_gb: floa
                 with laspy.open(in_p) as r:
                     npts = int(r.header.point_count)
                 est = file_model.est(size)
-                want = mode == "always" or est > share or (n_todo < cap and npts >= tp.min_tiled_points)
+                # tiling a lone big file only to occupy idle cores is a Python-engine trick: the Rust in-core run is already
+                # multi-threaded (and ~4x faster than 63 fcproto launches), so it tiles only when the file does not fit
+                spread = n_todo < cap and npts >= tp.min_tiled_points and getattr(cfg, "engine", "python") != "rust"
+                want = mode == "always" or est > share or spread
                 if want and npts > 0:
                     J["mode"] = "tiled"
                     J["plan"] = T.make_plan(in_p, out_p, cfg, tp, max(budget / tile_workers, 1.0), tile_model.expansion,

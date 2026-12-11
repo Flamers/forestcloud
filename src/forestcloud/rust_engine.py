@@ -1,9 +1,11 @@
 """Optional Rust compute engine (``--engine rust``).
 
-The ``fcproto`` binary runs read -> noise -> ground/HAG -> clip -> stems -> thinning on the whole file and writes a
-small result file (surviving source rows, final classification, HAG).  This module applies that result to the
-original point records (so every LAS dimension is preserved) and writes the COPC with the same writer as the Python
-engine.  The Rust engine is in-core only; files that do not fit in memory should use the Python engine.
+The ``fcproto`` binary runs read -> noise -> ground/HAG -> clip -> stems -> thinning on the whole file and then, by
+default, writes the COPC itself (``--copc``; Rust octree + parallel LAZ compression, every LAS dimension preserved).
+With ``copc_writer="python"`` (or ``"auto"`` for a source the Rust writer does not handle, e.g. PDRF 4/5/9/10) it writes
+a small result file instead (surviving source rows, final classification, HAG) that this module applies to the original
+point records before writing the COPC with the Python writer.  The Rust engine is in-core only; files that do not fit
+in memory should use the Python engine.
 """
 from __future__ import annotations
 import json
@@ -38,7 +40,7 @@ def find_binary() -> str:
 
 def _set_args(cfg) -> list[str]:
     """Config fields the Rust engine understands, as repeated --set key=value."""
-    skip = {"engine", "copc_point_format", "write_hag_extradim"}
+    skip = {"engine", "copc_writer", "copc_point_format", "write_hag_extradim"}
     out: list[str] = []
     for k, v in cfg.to_dict().items():
         if k in skip:
@@ -64,12 +66,32 @@ def read_result(path):
     return src, cls, hag
 
 
+def _wkt_file(in_path, tmp) -> str | None:
+    """CRS as WKT for the Rust writer when the source carries none (e.g. GeoTIFF keys only); None if not needed/derivable."""
+    import laspy
+    from .lasio import _wkt_of
+    with laspy.open(str(in_path)) as r:
+        hdr = r.header
+    for v in hdr.vlrs:
+        if (v.user_id, v.record_id) in (("LASF_Projection", 2112), ("LASF_Spec", 7)):
+            return None
+    wkt = _wkt_of(hdr)
+    if not wkt:
+        return None
+    p = os.path.join(tmp, "crs.wkt")
+    Path(p).write_text(wkt, encoding="utf-8")
+    return p
+
+
 def process_file_rust(in_path, out_path, cfg) -> dict:
     from .pipeline import RssSampler, _jsonable, stem_prefix
     from .lasio import read_laz, write_copc
     t_all = time.perf_counter()
     out_path = Path(out_path)
     res: dict = {"status": "ok", "mode": "incore", "engine": "rust", "file": str(in_path), "out": str(out_path), "stages": {}}
+    writer = getattr(cfg, "copc_writer", "auto")
+    if writer not in ("auto", "rust", "python"):
+        raise ValueError(f"copc_writer must be auto/rust/python, got {writer!r}")
     with RssSampler() as rss:
         tmp = None
         try:
@@ -77,9 +99,27 @@ def process_file_rust(in_path, out_path, cfg) -> dict:
             out_path.parent.mkdir(parents=True, exist_ok=True)
             tmp = tempfile.mkdtemp(prefix="fcrust_", dir=str(out_path.parent))
             pre = os.path.join(tmp, "r")
+            tmp_out = os.path.join(tmp, "out.copc.laz")
+            rust_writer = writer in ("auto", "rust")
             t = time.perf_counter()
-            cmd = [exe, "run", str(in_path), "-o", pre, "--dump", "--quiet", "--read-threads", "1"] + _set_args(cfg)
-            p = subprocess.run(cmd, capture_output=True, text=True)
+            while True:
+                cmd = [exe, "run", str(in_path), "-o", pre, "--quiet"]
+                if rust_writer:
+                    cmd += ["--copc", tmp_out, "--copc-format", str(int(cfg.copc_point_format)),
+                            "--read-threads", str(min(os.cpu_count() or 1, 8))]
+                    if not cfg.write_hag_extradim:
+                        cmd.append("--no-hag")
+                    wk = _wkt_file(in_path, tmp)
+                    if wk:
+                        cmd += ["--wkt-file", wk]
+                else:
+                    cmd += ["--dump", "--read-threads", "1"]
+                p = subprocess.run(cmd + _set_args(cfg), capture_output=True, text=True)
+                if p.returncode == 3 and rust_writer and writer == "auto":
+                    rust_writer = False            # input the Rust writer does not handle -> Python writer
+                    res["copc_writer_fallback"] = (p.stderr or "").strip()[-200:]
+                    continue
+                break
             if p.returncode != 0:
                 raise RuntimeError(f"fcproto failed ({p.returncode}): {(p.stderr or p.stdout).strip()[-400:]}")
             rep = json.loads(Path(pre + ".report.json").read_text(encoding="utf-8"))
@@ -87,19 +127,25 @@ def process_file_rust(in_path, out_path, cfg) -> dict:
             res["n_in"] = rep["n_in"]
             res["rust_peak_rss_mb"] = rep.get("peak_rss_mb")
             res["stages"]["rust_total"] = {"sec": round(time.perf_counter() - t, 3)}
+            res["copc_writer"] = "rust" if rust_writer else "python"
+            res["n_after_clean"] = rep["stages"].get("thin", {}).get("n_in", rep["n_out"])
 
-            src, cls, hag = read_result(pre + ".fcout")
-            t = time.perf_counter()
-            pc = read_laz(in_path, cfg)
-            pc.rec = pc.rec[src]                       # all original dimensions of the surviving points
-            pc.rec["classification"] = cls
-            pc.hag = hag.astype(np.float32)
-            res["stages"]["apply_result"] = {"sec": round(time.perf_counter() - t, 3), "n": len(pc)}
-            res["n_out"] = len(pc)
-            res["n_after_clean"] = rep["stages"].get("thin", {}).get("n_in", len(pc))
-            t = time.perf_counter()
-            write_copc(pc, str(out_path), cfg)
-            res["stages"]["write_copc"] = {"sec": round(time.perf_counter() - t, 3)}
+            if rust_writer:
+                res["n_out"] = rep["n_out"]
+                res["stages"]["write_copc"] = {"sec": rep["stages"]["copc"]["sec"], "n": rep["n_out"]}
+                os.replace(tmp_out, out_path)
+            else:
+                src, cls, hag = read_result(pre + ".fcout")
+                t = time.perf_counter()
+                pc = read_laz(in_path, cfg)
+                pc.rec = pc.rec[src]                       # all original dimensions of the surviving points
+                pc.rec["classification"] = cls
+                pc.hag = hag.astype(np.float32)
+                res["stages"]["apply_result"] = {"sec": round(time.perf_counter() - t, 3), "n": len(pc)}
+                res["n_out"] = len(pc)
+                t = time.perf_counter()
+                write_copc(pc, str(out_path), cfg)
+                res["stages"]["write_copc"] = {"sec": round(time.perf_counter() - t, 3)}
             sp = stem_prefix(out_path)
             for suffix in (".stems.csv", ".stems.geojson", ".stems.review.csv"):
                 if os.path.exists(pre + suffix):

@@ -240,3 +240,24 @@ Known differences: nearest-fill of the DEM uses a BFS instead of the exact EDT; 
 its own RNG, so results are deterministic but not bit-identical to numpy's.
 Still Python-only: the COPC writer (`--engine rust` hands the result to it), tile planning/spilling/merging (the Rust engine plugs into it, one `fcproto --core` call per tile), the parallel multi-file runner and the review LAZ output.
 Run `cargo test --release` in `rust-proto/` for the 18 unit tests.
+
+
+## Rust COPC writer (`rust-proto/src/copc.rs`)
+
+`fcproto run FILE --copc OUT.copc.laz [--copc-format 6|7|8] [--no-hag] [--wkt-file F]` keeps the source's raw records
+while it cleans, then writes a COPC 1.0 file directly: same octree as the Python writer (21-bit Morton order in a cube
+anchored at the data min corner, 128^3 LOD sub-grid per node, leaf cap 60 000, depth <= 14), each node one variable-size
+LAZ 1.4 chunk compressed independently in parallel (rayon, `laz` crate), then chunk table, hierarchy EVLR, copc-info VLR,
+laszip VLR, extra-bytes VLR (source descriptors + float32 `HeightAboveGround`) and WKT. Source PDRF 0-3 are converted to
+6/7 exactly like `convert_pdrf`; 6/7/8 pass through; 4/5/9/10 or odd extra-byte types exit with code 3 so the Python
+engine can fall back to its own writer. Not written: the optional COPC extents VLR. Tiled merges still use the Python writer.
+
+Verification: on CULS plot 1 (PDRF 2 + 2 extra dims, GeoTIFF CRS) and the 17.85 M-point tile the records are identical
+field by field to the Python writer's output from the same Rust compute result, with the same octree (107 and 802
+nodes, same depth/root/centre/half-size); both files load in copclib and laspy.
+
+Measured on the 17.85 M-point tile (16 logical cores), COPC write only: Python 10.0-10.7 s, Rust 1.93 s (prepare 0.29 s,
+octree + compression 1.48 s, finish 0.15 s), ~5.3x faster; output size 206.50 MB vs 206.51 MB. End to end (`--no-tiling`):
+python engine 47.7 s; rust compute + Python writer 23.7-25.1 s; all-Rust 12.4 s (two runs, 11.4 s inside fcproto).
+Rust process peak RSS 2.25 GB (raw records kept) vs 1.8 GB with the dump path. Auto mode used to tile this file into 63
+`fcproto` calls (170 s); with `--engine rust` it now stays in-core unless the file does not fit in memory.

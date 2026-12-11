@@ -1,5 +1,5 @@
 //! LAS / LAZ reader into the SoA `Cloud` (streaming single-thread LAZ decode, or parallel chunk decode).
-//! Writer: not part of this port (COPC output stays in the Python implementation).
+//! `read_full` can also keep the raw point records + header/VLRs (`SrcInfo`) for the COPC writer (copc.rs).
 use crate::cloud::{crs_units, Cloud};
 use laz::{LasZipDecompressor, LazVlr};
 use std::fs::File;
@@ -21,18 +21,34 @@ fn unpack(raw: &[u8], m: usize, rec_len: usize, cls_off: usize, cls_mask: u8, c:
     }
 }
 
+/// Source file description kept for the COPC writer: the undecoded point records (rec_len bytes each, file order),
+/// point format, the first 227 header bytes and all VLRs.
+pub struct SrcInfo {
+    pub raw: Vec<u8>,
+    pub rec_len: usize,
+    pub fmt: u8,
+    pub hdr: Vec<u8>,
+    pub vlrs: Vec<(String, u16, Vec<u8>)>,
+}
+
 /// Read a .las / .laz file. `threads > 1` decodes LAZ chunks in parallel (needs the whole file in memory).
+#[allow(dead_code)]
 pub fn read(path: &str, threads: usize) -> Result<Cloud, String> {
-    read_inner(path, threads).map_err(|e| format!("{path}: {e}"))
+    read_full(path, threads, false).map(|(c, _)| c)
 }
 
-fn read_inner(path: &str, threads: usize) -> Result<Cloud, Box<dyn std::error::Error>> {
-    let mut c = read_raw(path, threads)?;
+/// Like `read`, and with `keep_raw` also returns the raw records and header info (for writing a COPC from the source records).
+pub fn read_full(path: &str, threads: usize, keep_raw: bool) -> Result<(Cloud, SrcInfo), String> {
+    read_inner(path, threads, keep_raw).map_err(|e| format!("{path}: {e}"))
+}
+
+fn read_inner(path: &str, threads: usize, keep_raw: bool) -> Result<(Cloud, SrcInfo), Box<dyn std::error::Error>> {
+    let (mut c, info) = read_raw(path, threads, keep_raw)?;
     c.src = (0..c.len() as u32).collect();
-    Ok(c)
+    Ok((c, info))
 }
 
-fn read_raw(path: &str, threads: usize) -> Result<Cloud, Box<dyn std::error::Error>> {
+fn read_raw(path: &str, threads: usize, keep_raw: bool) -> Result<(Cloud, SrcInfo), Box<dyn std::error::Error>> {
     let mut f = BufReader::with_capacity(1 << 20, File::open(path)?);
     let h = rd(&mut f, 227)?;
     if &h[0..4] != b"LASF" { return Err("not a LAS/LAZ file".into()); }
@@ -63,6 +79,7 @@ fn read_raw(path: &str, threads: usize) -> Result<Cloud, Box<dyn std::error::Err
         vlrs.push((uid, rid, data));
     }
     let (uxy, uz) = crs_units(&vlrs);
+    let mut info = SrcInfo { raw: Vec::new(), rec_len, fmt, hdr: h[..227].to_vec(), vlrs: vlrs.clone() };
     let n = n as usize;
     let cls_off = if fmt >= 6 { 16 } else { 15 };
     let cls_mask: u8 = if fmt >= 6 { 0xFF } else { 0x1F };
@@ -76,9 +93,10 @@ fn read_raw(path: &str, threads: usize) -> Result<Cloud, Box<dyn std::error::Err
             let m = left.min(batch);
             let buf = rd(&mut f, m * rec_len)?;
             unpack(&buf, m, rec_len, cls_off, cls_mask, &mut c);
+            if keep_raw { info.raw.extend_from_slice(&buf); }
             left -= m;
         }
-        return Ok(c);
+        return Ok((c, info));
     };
     if threads > 1 {
         let tbl_off = u64le(&rd(&mut f, 8)?, 0);
@@ -97,8 +115,10 @@ fn read_raw(path: &str, threads: usize) -> Result<Cloud, Box<dyn std::error::Err
         pool.install(|| laz::par_decompress(&comp, &mut raw, &vlr, &fixed))?;
         drop(comp);
         unpack(&raw, n, rec_len, cls_off, cls_mask, &mut c);
-        return Ok(c);
+        if keep_raw { info.raw = raw; }
+        return Ok((c, info));
     }
+    if keep_raw { info.raw.reserve_exact(n * rec_len); }
     let mut dec = LasZipDecompressor::new(f, vlr)?;
     let mut buf = vec![0u8; batch * rec_len];
     let mut left = n;
@@ -106,7 +126,8 @@ fn read_raw(path: &str, threads: usize) -> Result<Cloud, Box<dyn std::error::Err
         let m = left.min(batch);
         dec.decompress_many(&mut buf[..m * rec_len])?;
         unpack(&buf, m, rec_len, cls_off, cls_mask, &mut c);
+        if keep_raw { info.raw.extend_from_slice(&buf[..m * rec_len]); }
         left -= m;
     }
-    Ok(c)
+    Ok((c, info))
 }

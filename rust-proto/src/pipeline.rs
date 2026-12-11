@@ -16,16 +16,18 @@ pub struct Report {
     pub cands: Vec<Cand>,
     /// origin (native units) of the local frame the stem detector worked in
     pub stem_origin: (f64, f64),
+    /// source records/header (only when run with `keep_raw`)
+    pub src_info: Option<crate::lasio::SrcInfo>,
 }
 
 /// `core` (native units, half-open x0,y0,x1,y1): tile mode - every stage sees the whole (buffered) cloud, but stems and
 /// the thinned output are restricted to the core rectangle.
-pub fn run(path: &str, cfg: &Config, read_threads: usize, core: Option<(f64, f64, f64, f64)>) -> Result<Report, String> {
+pub fn run(path: &str, cfg: &Config, read_threads: usize, core: Option<(f64, f64, f64, f64)>, keep_raw: bool) -> Result<Report, String> {
     let mut stages: Vec<(&'static str, f64, Stats)> = Vec::new();
     let mut t = Instant::now();
     let mut lap = |name: &'static str, st: Stats, stages: &mut Vec<(&'static str, f64, Stats)>| { stages.push((name, t.elapsed().as_secs_f64(), st)); t = Instant::now(); };
 
-    let mut c = crate::lasio::read(path, read_threads)?;
+    let (mut c, src_info) = crate::lasio::read_full(path, read_threads, keep_raw)?;
     let n_in = c.len();
     lap("read", vec![("n", n_in as f64)], &mut stages);
     if n_in == 0 { return Err("empty point cloud".into()); }
@@ -72,7 +74,7 @@ pub fn run(path: &str, cfg: &Config, read_threads: usize, core: Option<(f64, f64
 
     let (keep, st) = thin::thin_cloud(&c, cfg, &ThinParams::default(), core)?;
     lap("thin", st, &mut stages);
-    Ok(Report { cloud: c, hag, keep, n_in, stages, cands, stem_origin: (ox, oy) })
+    Ok(Report { cloud: c, hag, keep, n_in, stages, cands, stem_origin: (ox, oy), src_info: if keep_raw { Some(src_info) } else { None } })
 }
 
 // ------------------------------------------------------------------ outputs

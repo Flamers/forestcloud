@@ -1,10 +1,11 @@
 //! fcproto - Rust port of the forestcloud cleaning stages (noise, ground/HAG, stems, thinning).
-//! The COPC writer, tiling and the multi-file runner remain in the Python implementation.
+//! Tiling and the multi-file runner remain in the Python implementation; `--copc OUT` writes the COPC from Rust.
 //!
 //!   fcproto run FILE.laz|.las [-o PREFIX] [--set key=value]... [--read-threads N] [--dump] [--quiet]
 //! Writes PREFIX.report.json, PREFIX.stems.csv/.geojson/.review.csv and (with --dump) PREFIX.fcout.
 mod cloud;
 mod config;
+mod copc;
 mod ground;
 mod knn;
 mod lasio;
@@ -33,7 +34,7 @@ fn peak_mb() -> f64 {
 fn peak_mb() -> f64 { std::fs::read_to_string("/proc/self/status").ok().and_then(|s| s.lines().find(|l| l.starts_with("VmHWM")).and_then(|l| l.split_whitespace().nth(1).and_then(|v| v.parse::<f64>().ok()))).map(|kb| kb / 1024.0).unwrap_or(0.0) }
 
 fn usage() -> ! {
-    eprintln!("usage: fcproto run FILE.laz [-o PREFIX] [--set key=value]... [--read-threads N] [--dump] [--core x0,y0,x1,y1] [--stems-bin] [--quiet]\n       keys: same names as the Python Config (noise_classes=7,18  thin_voxel_cm=1  stems_enable=false ...)");
+    eprintln!("usage: fcproto run FILE.laz [-o PREFIX] [--set key=value]... [--read-threads N] [--dump] [--core x0,y0,x1,y1] [--stems-bin] [--copc OUT.copc.laz [--copc-format 6|7|8] [--no-hag] [--wkt-file F]] [--quiet]\n       keys: same names as the Python Config (noise_classes=7,18  thin_voxel_cm=1  stems_enable=false ...)");
     std::process::exit(2)
 }
 
@@ -43,6 +44,7 @@ fn main() {
     if it.peek().map(|a| a.as_str()) == Some("run") { it.next(); }
     let (mut path, mut prefix, mut dump, mut quiet, mut threads) = (None, None, false, false, 1usize);
     let (mut core, mut stems_bin) = (None, false);
+    let (mut copc_out, mut copc_fmt, mut copc_hag, mut wkt_file): (Option<String>, u8, bool, Option<String>) = (None, 6, true, None);
     let mut cfg = config::Config::default();
     while let Some(a) = it.next() {
         match a.as_str() {
@@ -60,6 +62,10 @@ fn main() {
                 if v.len() != 4 { usage() }
                 core = Some((v[0], v[1], v[2], v[3]));
             }
+            "--copc" => copc_out = Some(it.next().unwrap_or_else(|| usage()).clone()),
+            "--copc-format" => copc_fmt = it.next().and_then(|v| v.parse().ok()).unwrap_or_else(|| usage()),
+            "--no-hag" => copc_hag = false,
+            "--wkt-file" => wkt_file = Some(it.next().unwrap_or_else(|| usage()).clone()),
             "--quiet" => quiet = true,
             s if s.starts_with('-') => usage(),
             _ => path = Some(a.clone()),
@@ -67,7 +73,20 @@ fn main() {
     }
     let path = path.unwrap_or_else(|| usage());
     let prefix = prefix.unwrap_or_else(|| path.trim_end_matches(".laz").trim_end_matches(".las").to_string());
-    let r = match pipeline::run(&path, &cfg, threads, core) { Ok(r) => r, Err(e) => { eprintln!("error: {e}"); std::process::exit(1); } };
+    let mut r = match pipeline::run(&path, &cfg, threads, core, copc_out.is_some()) { Ok(r) => r, Err(e) => { eprintln!("error: {e}"); std::process::exit(1); } };
+    if let Some(out) = &copc_out {
+        let t = std::time::Instant::now();
+        let info = r.src_info.take().expect("raw records kept");
+        let wkt = wkt_file.as_ref().and_then(|p| std::fs::read(p).ok()).map(|w| String::from_utf8_lossy(&w).trim_end_matches('\0').to_string()).filter(|w| !w.is_empty());
+        let c = &r.cloud;
+        let o = copc::Opts { pdrf_min: copc_fmt, hag: copc_hag, wkt };
+        match copc::write(&info, &c.src, &c.cls, &r.hag, &r.keep, c.scale, c.off, &o, out) {
+            Ok(s) => r.stages.push(("copc", t.elapsed().as_secs_f64(), vec![("n", s.n as f64), ("nodes", s.nodes as f64), ("levels", s.levels as f64),
+                ("bytes", s.bytes as f64), ("sec_prepare", s.sec_prepare), ("sec_nodes", s.sec_nodes), ("sec_finish", s.sec_finish)])),
+            Err(copc::Error::Unsupported(m)) => { eprintln!("unsupported: {m}"); std::process::exit(3); }
+            Err(copc::Error::Failed(m)) => { eprintln!("copc write failed: {m}"); std::process::exit(1); }
+        }
+    }
     let json = pipeline::report_json(&r, &path, peak_mb());
     let w = |name: &str, body: String| std::fs::write(format!("{prefix}{name}"), body).unwrap_or_else(|e| eprintln!("cannot write {prefix}{name}: {e}"));
     w(".report.json", json.clone());

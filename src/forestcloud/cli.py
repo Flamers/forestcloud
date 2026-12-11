@@ -33,6 +33,8 @@ def build_config(a) -> "Config":
         ov["thin_keep_classes"] = _csv_ints(a.keep_classes)
     if getattr(a, "engine", None):
         ov["engine"] = a.engine
+    if getattr(a, "copc_writer", None):
+        ov["copc_writer"] = a.copc_writer
     if getattr(a, "no_stems", False):
         ov["stems_enable"] = False
     if getattr(a, "no_missed_noise", False):
@@ -65,6 +67,8 @@ def _add_cfg_flags(p: argparse.ArgumentParser) -> None:
     g.add_argument("--pdrf", type=int, choices=(6, 7, 8), help="output point format")
     g.add_argument("--engine", choices=("python", "rust"), help="compute engine: python (default, tiles big files) or rust "
                    "(fcproto binary, ~4x faster, whole file in memory; see docs/RUNNING.md)")
+    g.add_argument("--copc-writer", choices=("auto", "rust", "python"), help="COPC writer used with --engine rust: auto (default: "
+                   "Rust, Python fallback for unsupported inputs), rust, or python")
     g.add_argument("--no-stems", action="store_true", help="skip stem candidate detection")
     g.add_argument("--no-missed-noise", action="store_true")
     g.add_argument("--no-missed-ground", action="store_true")

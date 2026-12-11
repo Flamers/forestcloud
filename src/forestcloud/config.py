@@ -29,6 +29,8 @@ class Config:
     thin_keep_classes: tuple = ()
     # compute engine: "python" (default; tiling, any size) or "rust" (fcproto binary; in-core only, ~4x faster)
     engine: str = "python"
+    # COPC writer for engine="rust": "auto" (Rust, falling back to Python for unsupported inputs), "rust" or "python"
+    copc_writer: str = "auto"
     # output
     copc_point_format: int = 6
     write_hag_extradim: bool = True

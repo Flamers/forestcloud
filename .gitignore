@@ -1,0 +1,7 @@
+work/
+__pycache__/
+*.egg-info/
+*.pyc
+target/
+review-receipts/
+.pytest_cache/

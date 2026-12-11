@@ -1,0 +1,15 @@
+[package]
+name = "fcproto"
+version = "0.1.0"
+edition = "2021"
+
+[dependencies]
+delaunator = "1.1.0"
+laz = { version = "0.12", features = ["parallel"] }
+rayon = "1.12.0"
+
+[profile.release]
+opt-level = 3
+lto = "fat"
+codegen-units = 1
+panic = "abort"

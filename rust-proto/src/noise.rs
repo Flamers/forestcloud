@@ -247,7 +247,7 @@ mod tests {
     use super::*;
     fn cloud(pts: &[(f64, f64, f64, u8)]) -> Cloud {
         Cloud { x: pts.iter().map(|p| (p.0 * 1000.0) as i32).collect(), y: pts.iter().map(|p| (p.1 * 1000.0) as i32).collect(),
-                z: pts.iter().map(|p| (p.2 * 1000.0) as i32).collect(), cls: pts.iter().map(|p| p.3).collect(),
+                z: pts.iter().map(|p| (p.2 * 1000.0) as i32).collect(), cls: pts.iter().map(|p| p.3).collect(), src: vec![],
                 scale: [0.001; 3], off: [0.0; 3], uxy: 1.0, uz: 1.0 }
     }
     #[test]

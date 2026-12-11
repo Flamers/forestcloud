@@ -238,5 +238,5 @@ Whole pipeline on the tile: ~12 s and 1.7 GB peak in Rust, one thread, versus ~5
 
 Known differences: nearest-fill of the DEM uses a BFS instead of the exact EDT; the reference-window sampling uses
 its own RNG, so results are deterministic but not bit-identical to numpy's.
-Still Python-only: the COPC writer, tiling/stitching, the parallel multi-file runner and the review LAZ output.
+Still Python-only: the COPC writer (`--engine rust` hands the result to it), tiling/stitching, the parallel multi-file runner and the review LAZ output.
 Run `cargo test --release` in `rust-proto/` for the 18 unit tests.

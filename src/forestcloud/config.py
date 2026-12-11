@@ -27,6 +27,8 @@ class Config:
     thin_adaptive_max_cm: float = 10.0
     thin_ground_cm: float | None = None
     thin_keep_classes: tuple = ()
+    # compute engine: "python" (default; tiling, any size) or "rust" (fcproto binary; in-core only, ~4x faster)
+    engine: str = "python"
     # output
     copc_point_format: int = 6
     write_hag_extradim: bool = True

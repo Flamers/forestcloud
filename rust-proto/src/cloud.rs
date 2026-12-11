@@ -6,6 +6,8 @@ pub struct Cloud {
     pub y: Vec<i32>,
     pub z: Vec<i32>,
     pub cls: Vec<u8>,
+    /// original row index of each point in the source file (empty = not tracked)
+    pub src: Vec<u32>,
     pub scale: [f64; 3],
     pub off: [f64; 3],
     /// metres per native horizontal / vertical unit (US survey foot = 0.3048006096)
@@ -33,11 +35,13 @@ impl Cloud {
         for i in 0..keep.len() {
             if keep[i] {
                 self.x[w] = self.x[i]; self.y[w] = self.y[i]; self.z[w] = self.z[i]; self.cls[w] = self.cls[i];
+                if !self.src.is_empty() { self.src[w] = self.src[i]; }
                 if !extra.is_empty() { extra[w] = extra[i]; }
                 w += 1;
             }
         }
         self.x.truncate(w); self.y.truncate(w); self.z.truncate(w); self.cls.truncate(w);
+        if !self.src.is_empty() { self.src.truncate(w); }
         if !extra.is_empty() { extra.truncate(w); }
     }
 }

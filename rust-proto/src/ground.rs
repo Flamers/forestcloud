@@ -261,7 +261,7 @@ mod tests {
         }}
         for i in 0..20 { let px = 10.0 + i as f64 * 4.0;
             x.push((px * 1000.0) as i32); y.push(50_000); z.push(((px * 0.1 + 10.0) * 1000.0) as i32); cls.push(1); }
-        Cloud { x, y, z, cls, scale: [0.001; 3], off: [0.0; 3], uxy: 1.0, uz: 1.0 }
+        Cloud { x, y, z, cls, src: vec![], scale: [0.001; 3], off: [0.0; 3], uxy: 1.0, uz: 1.0 }
     }
     #[test]
     fn hag_is_relative_to_true_ground_not_a_plane() {

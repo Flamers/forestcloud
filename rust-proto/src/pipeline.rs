@@ -117,18 +117,16 @@ pub fn stems_review_csv(r: &Report) -> String {
     s
 }
 
-/// raw dump of the thinned output for parity checks: "FCP1", n (u64), scale[3], offset[3] (f64), then x,y,z (i32), cls (u8), hag (f32)
+/// Dump of the thinned result for the Python COPC writer: "FCP2", n (u64), then per kept point
+/// src row (u32, index into the source file), classification (u8, ground relabelling applied), hag (f32 metres)
 pub fn dump(r: &Report, path: &str) -> std::io::Result<()> {
     use std::io::Write;
     let c = &r.cloud;
     let idx: Vec<usize> = (0..c.len()).filter(|&i| r.keep[i]).collect();
     let mut f = std::io::BufWriter::new(std::fs::File::create(path)?);
-    f.write_all(b"FCP1")?;
+    f.write_all(b"FCP2")?;
     f.write_all(&(idx.len() as u64).to_le_bytes())?;
-    for v in c.scale.iter().chain(c.off.iter()) { f.write_all(&v.to_le_bytes())?; }
-    for &i in &idx { f.write_all(&c.x[i].to_le_bytes())?; }
-    for &i in &idx { f.write_all(&c.y[i].to_le_bytes())?; }
-    for &i in &idx { f.write_all(&c.z[i].to_le_bytes())?; }
+    for &i in &idx { f.write_all(&c.src[i].to_le_bytes())?; }
     for &i in &idx { f.write_all(&[c.cls[i]])?; }
     for &i in &idx { f.write_all(&r.hag[i].to_le_bytes())?; }
     Ok(())

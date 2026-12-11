@@ -27,6 +27,12 @@ pub fn read(path: &str, threads: usize) -> Result<Cloud, String> {
 }
 
 fn read_inner(path: &str, threads: usize) -> Result<Cloud, Box<dyn std::error::Error>> {
+    let mut c = read_raw(path, threads)?;
+    c.src = (0..c.len() as u32).collect();
+    Ok(c)
+}
+
+fn read_raw(path: &str, threads: usize) -> Result<Cloud, Box<dyn std::error::Error>> {
     let mut f = BufReader::with_capacity(1 << 20, File::open(path)?);
     let h = rd(&mut f, 227)?;
     if &h[0..4] != b"LASF" { return Err("not a LAS/LAZ file".into()); }
@@ -60,7 +66,7 @@ fn read_inner(path: &str, threads: usize) -> Result<Cloud, Box<dyn std::error::E
     let n = n as usize;
     let cls_off = if fmt >= 6 { 16 } else { 15 };
     let cls_mask: u8 = if fmt >= 6 { 0xFF } else { 0x1F };
-    let mut c = Cloud { x: Vec::with_capacity(n), y: Vec::with_capacity(n), z: Vec::with_capacity(n), cls: Vec::with_capacity(n), scale, off, uxy, uz };
+    let mut c = Cloud { x: Vec::with_capacity(n), y: Vec::with_capacity(n), z: Vec::with_capacity(n), cls: Vec::with_capacity(n), src: Vec::new(), scale, off, uxy, uz };
     f.seek(SeekFrom::Start(off_pts))?;
     let batch = 1 << 16;
     let Some(vlr) = vlr else {

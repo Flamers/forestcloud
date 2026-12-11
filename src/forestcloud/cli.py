@@ -31,6 +31,8 @@ def build_config(a) -> "Config":
         ov["noise_classes"] = _csv_ints(a.noise_classes)
     if getattr(a, "keep_classes", None) is not None:
         ov["thin_keep_classes"] = _csv_ints(a.keep_classes)
+    if getattr(a, "engine", None):
+        ov["engine"] = a.engine
     if getattr(a, "no_stems", False):
         ov["stems_enable"] = False
     if getattr(a, "no_missed_noise", False):
@@ -61,6 +63,8 @@ def _add_cfg_flags(p: argparse.ArgumentParser) -> None:
     g.add_argument("--noise-std-ratio", type=float)
     g.add_argument("--noise-voxel-m", type=float)
     g.add_argument("--pdrf", type=int, choices=(6, 7, 8), help="output point format")
+    g.add_argument("--engine", choices=("python", "rust"), help="compute engine: python (default, tiles big files) or rust "
+                   "(fcproto binary, ~4x faster, whole file in memory; see docs/RUNNING.md)")
     g.add_argument("--no-stems", action="store_true", help="skip stem candidate detection")
     g.add_argument("--no-missed-noise", action="store_true")
     g.add_argument("--no-missed-ground", action="store_true")

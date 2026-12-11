@@ -189,6 +189,9 @@ def process_file(in_path, out_path, cfg) -> dict:
     t_all = time.perf_counter()
     res: dict = {"status": "ok", "mode": "incore", "file": str(in_path), "out": str(out_path), "stages": {}}
     out_path = Path(out_path)
+    if getattr(cfg, "engine", "python") == "rust":
+        from .rust_engine import process_file_rust
+        return process_file_rust(in_path, out_path, cfg)
     with RssSampler() as rss:
         try:
             f = _stage_funcs()

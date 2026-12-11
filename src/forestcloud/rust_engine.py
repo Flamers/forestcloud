@@ -118,3 +118,72 @@ def process_file_rust(in_path, out_path, cfg) -> dict:
     res["peak_rss_mb"] = rss.peak_mb
     res["pid"] = os.getpid()
     return _jsonable(res)
+
+
+def _write_min_las(rec, hdr, path):
+    """Uncompressed LAS 1.4 (PDRF 6) holding only X/Y/Z/classification of ``rec`` plus the source CRS VLRs; the
+    row order is preserved so the Rust result's source-row indices address ``rec`` directly."""
+    import laspy
+    h = laspy.LasHeader(point_format=6, version="1.4")
+    h.scales, h.offsets = hdr.scales, hdr.offsets
+    for v in hdr.vlrs:
+        try:
+            h.vlrs.append(v)
+        except Exception:  # noqa: BLE001
+            pass
+    las = laspy.LasData(h)
+    n = len(rec)
+    arr = np.zeros(n, dtype=las.points.array.dtype)
+    for k in ("X", "Y", "Z", "classification"):
+        arr[k] = rec[k]
+    las.points = laspy.PackedPointRecord(arr, h.point_format)
+    las.write(str(path))
+
+
+def run_region(rec, hdr, cfg, core, work_dir, stages=None):
+    """Clean one in-memory region with fcproto. ``core`` = (x0, y0, x1, y1) native units: only core points are output
+    and only core stems are reported (buffer points inform the models). Returns (rec_out, hag_out, candidates)."""
+    from .stems import StemCandidate, _REVIEW_DTYPE
+    exe = find_binary()
+    tmp = tempfile.mkdtemp(prefix="fcreg_", dir=str(work_dir))
+    try:
+        inp, pre = os.path.join(tmp, "in.las"), os.path.join(tmp, "r")
+        _write_min_las(rec, hdr, inp)
+        cmd = [exe, "run", inp, "-o", pre, "--dump", "--quiet", "--stems-bin", "--core", ",".join(repr(float(v)) for v in core)] + _set_args(cfg)
+        p = subprocess.run(cmd, capture_output=True, text=True)
+        if p.returncode != 0:
+            raise RuntimeError(f"fcproto failed ({p.returncode}): {(p.stderr or p.stdout).strip()[-400:]}")
+        rep = json.loads(Path(pre + ".report.json").read_text(encoding="utf-8"))
+        if stages is not None:
+            for name, st in rep["stages"].items():
+                d = stages.setdefault(name, {"sec": 0.0})
+                d["sec"] = round(d["sec"] + st.get("sec", 0.0), 3)
+                for k, v in st.items():
+                    if k != "sec" and isinstance(v, (int, float)) and k.startswith("n"):
+                        d[k] = d.get(k, 0) + v
+        src, cls, hag = read_result(pre + ".fcout")
+        out = rec[src]
+        out["classification"] = cls
+        cands: list = []
+        if cfg.stems_enable and os.path.exists(pre + ".stems.jsonl"):
+            meta = [json.loads(l) for l in Path(pre + ".stems.jsonl").read_text(encoding="utf-8").splitlines() if l.strip()]
+            raw = np.fromfile(pre + ".stems.rev", dtype="u1") if meta else np.zeros(0, "u1")
+            sx, sy, sz = (float(v) for v in hdr.scales)
+            ox, oy, oz = (float(v) for v in hdr.offsets)
+            pos = 0
+            for m in meta:
+                nr = m.pop("n_review")
+                m.pop("id", None)
+                a = np.frombuffer(raw[pos:pos + 4 * nr].tobytes(), "<u4"); pos += 4 * nr
+                c_ = raw[pos:pos + nr]; pos += nr
+                h_ = np.frombuffer(raw[pos:pos + 4 * nr].tobytes(), "<f4"); pos += 4 * nr
+                rv = np.empty(nr, _REVIEW_DTYPE)
+                rv["x"] = rec["X"][a].astype(np.float64) * sx + ox
+                rv["y"] = rec["Y"][a].astype(np.float64) * sy + oy
+                rv["z"] = rec["Z"][a].astype(np.float64) * sz + oz
+                rv["hag"], rv["cls"] = h_, c_
+                rv["intensity"] = rec["intensity"][a] if "intensity" in rec.dtype.names else 0
+                cands.append(StemCandidate(id=0, review=rv if nr else None, **m))
+        return out, hag.astype(np.float32), cands
+    finally:
+        shutil.rmtree(tmp, ignore_errors=True)

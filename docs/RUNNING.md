@@ -93,8 +93,10 @@ are enough independent jobs to scale across 16 workers.
 - **python** - the reference implementation; tiles files that do not fit in memory and scales across many files.
 - **rust** - runs the cleaning stages (noise, ground/HAG, clip, stems, thinning) in the `fcproto` binary, then the
   Python COPC writer produces the same `.copc.laz` (every original LAS dimension preserved, ground relabelling and
-  HAG applied). Whole file in memory, never tiled, so use it for files that fit (about 100 bytes/point). The compute
+  HAG applied). It works with tiling: each buffered tile is cleaned by one `fcproto --core ...` call (buffer points inform the
+  models, only core points and core stems are output), so files larger than memory and multi-file batches work as with
+  Python, and tiled results match the Python engine's (same point set and classes, HAG within 1e-3 m). The compute
   stages take ~4x less time and ~half the memory; the COPC write is unchanged, so measured wall time on the
-  17.85 M-point tile is 38 s vs ~54 s. Stem review points are written as `X.stems.review.csv` instead of `.review.laz`.
+  17.85 M-point tile is 38 s vs ~54 s. Whole-file runs write stem review points as `X.stems.review.csv`; tiled runs write the usual `.review.laz`.
 - Build the binary once: `cd rust-proto && cargo build --release`. It is found via `$FORESTCLOUD_RUST_BIN`, `PATH`, or
   `rust-proto/target/release/`. `fcproto` can also be run on its own (see `docs/RUST_DESIGN.md`).

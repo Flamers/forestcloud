@@ -380,9 +380,18 @@ def process_tile(plan: dict, tile: tuple, files: list, cfg) -> dict:
         else:
             sub = rec_all[sel]
         del sel
+        cb = (x0 + x_lo * T, y0 + y_lo * T, x0 + x_hi * T, y0 + y_hi * T)     # core rectangle, native units
+        if getattr(cfg, "engine", "python") == "rust":
+            from .rust_engine import run_region
+            out_rec, out_hag, cands = stage("rust", run_region, sub, hdr, cfg, cb, wd, stages)
+            del sub
+            cands_all.extend(cands)
+            if len(out_rec):
+                pieces.append((out_rec, out_hag))
+                counters["n_out"] += len(out_rec)
+            return
         pc = PointCloud(sub, hdr)
         del sub
-        cb = (x0 + x_lo * T, y0 + y_lo * T, x0 + x_hi * T, y0 + y_hi * T)     # core rectangle, native units
         pc = pipeline.run_clean(pc, cfg, f, stage, note, core_bounds=cb)
         if len(pc) == 0:
             return

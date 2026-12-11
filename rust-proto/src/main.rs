@@ -33,7 +33,7 @@ fn peak_mb() -> f64 {
 fn peak_mb() -> f64 { std::fs::read_to_string("/proc/self/status").ok().and_then(|s| s.lines().find(|l| l.starts_with("VmHWM")).and_then(|l| l.split_whitespace().nth(1).and_then(|v| v.parse::<f64>().ok()))).map(|kb| kb / 1024.0).unwrap_or(0.0) }
 
 fn usage() -> ! {
-    eprintln!("usage: fcproto run FILE.laz [-o PREFIX] [--set key=value]... [--read-threads N] [--dump] [--quiet]\n       keys: same names as the Python Config (noise_classes=7,18  thin_voxel_cm=1  stems_enable=false ...)");
+    eprintln!("usage: fcproto run FILE.laz [-o PREFIX] [--set key=value]... [--read-threads N] [--dump] [--core x0,y0,x1,y1] [--stems-bin] [--quiet]\n       keys: same names as the Python Config (noise_classes=7,18  thin_voxel_cm=1  stems_enable=false ...)");
     std::process::exit(2)
 }
 
@@ -42,6 +42,7 @@ fn main() {
     let mut it = args.iter().peekable();
     if it.peek().map(|a| a.as_str()) == Some("run") { it.next(); }
     let (mut path, mut prefix, mut dump, mut quiet, mut threads) = (None, None, false, false, 1usize);
+    let (mut core, mut stems_bin) = (None, false);
     let mut cfg = config::Config::default();
     while let Some(a) = it.next() {
         match a.as_str() {
@@ -53,6 +54,12 @@ fn main() {
             }
             "--read-threads" => threads = it.next().and_then(|v| v.parse().ok()).unwrap_or_else(|| usage()),
             "--dump" => dump = true,
+            "--stems-bin" => stems_bin = true,
+            "--core" => {
+                let v: Vec<f64> = it.next().unwrap_or_else(|| usage()).split(',').filter_map(|t| t.parse().ok()).collect();
+                if v.len() != 4 { usage() }
+                core = Some((v[0], v[1], v[2], v[3]));
+            }
             "--quiet" => quiet = true,
             s if s.starts_with('-') => usage(),
             _ => path = Some(a.clone()),
@@ -60,7 +67,7 @@ fn main() {
     }
     let path = path.unwrap_or_else(|| usage());
     let prefix = prefix.unwrap_or_else(|| path.trim_end_matches(".laz").trim_end_matches(".las").to_string());
-    let r = match pipeline::run(&path, &cfg, threads) { Ok(r) => r, Err(e) => { eprintln!("error: {e}"); std::process::exit(1); } };
+    let r = match pipeline::run(&path, &cfg, threads, core) { Ok(r) => r, Err(e) => { eprintln!("error: {e}"); std::process::exit(1); } };
     let json = pipeline::report_json(&r, &path, peak_mb());
     let w = |name: &str, body: String| std::fs::write(format!("{prefix}{name}"), body).unwrap_or_else(|e| eprintln!("cannot write {prefix}{name}: {e}"));
     w(".report.json", json.clone());
@@ -68,6 +75,10 @@ fn main() {
         w(".stems.csv", pipeline::stems_csv(&r));
         w(".stems.geojson", pipeline::stems_geojson(&r));
         w(".stems.review.csv", pipeline::stems_review_csv(&r));
+    }
+    if stems_bin && cfg.stems_enable {
+        w(".stems.jsonl", pipeline::stems_jsonl(&r));
+        pipeline::stems_rev(&r, &format!("{prefix}.stems.rev")).unwrap_or_else(|e| eprintln!("stems.rev failed: {e}"));
     }
     if dump { pipeline::dump(&r, &format!("{prefix}.fcout")).unwrap_or_else(|e| eprintln!("dump failed: {e}")); }
     if !quiet {

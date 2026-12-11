@@ -406,7 +406,7 @@ def run_jobs(jobs, out_dir, cfg, workers: int | None = None, mem_budget_gb: floa
         J = {"idx": idx, "in": in_p, "out": out_p, "size": size, "mode": "incore", "plan": None,
              "failed": None, "stage_sec": {}, "peak": 0.0, "busy": 0.0, "t0": None, "n_out": 0,
              "scan_left": 0, "tile_left": 0, "merge_left": 0, "merge": None, "stage_n": {}, "units": 0, "tile_stats": {}}
-        mode = "never" if getattr(cfg, "engine", "python") == "rust" else tp.mode   # Rust engine is whole-file
+        mode = tp.mode
         if file_fn is not None and (default_fn or mode == "always") and mode != "never":
             try:
                 import laspy

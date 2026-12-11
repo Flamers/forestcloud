@@ -61,3 +61,19 @@ def test_big_output_splits_into_parts_and_resumes(fake_stages, tmp_path):
     rep4 = P.run_batch([f], out, Config(), workers=2, mem_budget_gb=4, progress=False, tiling=tp1, overwrite=True)
     assert rep4["files"][0]["n_parts"] == 1 and (out / "big.copc.laz").exists()
     assert not list(out.glob("big.part*of*.copc.laz"))
+
+
+def test_candidate_spill_roundtrip_without_pickle(tmp_path):
+    """stem candidates written by tile workers survive the .npz spill (no pickle involved)."""
+    import numpy as np
+    from forestcloud import tiling
+    from forestcloud.stems import StemCandidate, _REVIEW_DTYPE
+    rev = np.zeros(3, _REVIEW_DTYPE)
+    rev["x"] = [1.0, 2.0, 3.0]
+    cs = [StemCandidate(1, 10.5, 20.5, 3.2, 4.0, 0.5, 100, 0.01, 0.8, 0.9, review=rev),
+          StemCandidate(2, 11.5, 21.5, 3.3, 3.0, 0.4, 80, 0.02, 0.7, 0.8)]
+    p = tmp_path / "c_0_0.npz"
+    tiling._dump_cands(p, cs)
+    out = tiling._load_cands(p)
+    assert [c.x for c in out] == [10.5, 11.5] and out[1].review is None
+    assert np.array_equal(out[0].review["x"], rev["x"])

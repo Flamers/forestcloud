@@ -26,7 +26,6 @@ import hashlib
 import json
 import math
 import os
-import pickle  # only for our own private per-run work-dir files (never untrusted input)
 import shutil
 import time
 from dataclasses import dataclass, asdict
@@ -171,10 +170,45 @@ def make_plan(in_path, out_path, cfg, tp: TileParams, per_worker_bytes: float, t
             "nx": int(math.ceil(w / T)) + 1, "ny": int(math.ceil(hh / T)) + 1}
 
 
+def _dump_cands(path, cands) -> None:
+    """Stem candidates -> .npz (JSON metadata + review point arrays); no pickle, loadable with allow_pickle=False."""
+    import dataclasses
+    meta, arrays = [], {}
+    for i, c in enumerate(cands):
+        if dataclasses.is_dataclass(c):
+            d = {f.name: getattr(c, f.name) for f in dataclasses.fields(c) if f.name != "review"}
+        else:
+            d = {k: v for k, v in vars(c).items() if k != "review"}
+        rev = getattr(c, "review", None)
+        d["has_review"] = rev is not None
+        if rev is not None:
+            arrays[f"rev_{i}"] = rev
+        meta.append(d)
+    np.savez(path, meta=np.array(json.dumps(meta)), **arrays)
+
+
+def _load_cands(path) -> list:
+    import dataclasses
+    from types import SimpleNamespace
+    from .stems import StemCandidate
+    names = {f.name for f in dataclasses.fields(StemCandidate)}
+    required = {f.name for f in dataclasses.fields(StemCandidate)
+                if f.default is dataclasses.MISSING and f.default_factory is dataclasses.MISSING}
+    with np.load(path, allow_pickle=False) as z:
+        meta = json.loads(str(z["meta"]))
+        out = []
+        for i, d in enumerate(meta):
+            has = d.pop("has_review", False)
+            rev = z[f"rev_{i}"] if has else None
+            out.append(StemCandidate(**d, review=rev) if required <= set(d) <= names | {"review"} else SimpleNamespace(**d, review=rev))
+    return out
+
+
 def init_work_dir(plan: dict) -> None:
     wd = Path(plan["work_dir"])
     shutil.rmtree(wd, ignore_errors=True)       # stale spill from an aborted run is never reused
-    (wd / "pieces").mkdir(parents=True)
+    wd.mkdir(parents=True, mode=0o700)          # private to this user (matters when --tmp-dir is a shared temp)
+    (wd / "pieces").mkdir(mode=0o700)
     (wd / "plan.json").write_text(json.dumps(plan), encoding="utf-8")
 
 
@@ -379,8 +413,7 @@ def process_tile(plan: dict, tile: tuple, files: list, cfg) -> dict:
         if hag is not None:
             np.save(wd / "pieces" / f"p_{tag}_{j}.hag.npy", hag)
     if cands_all:
-        with open(wd / "pieces" / f"c_{tag}.pkl", "wb") as fh:
-            pickle.dump(cands_all, fh)
+        _dump_cands(wd / "pieces" / f"c_{tag}.npz", cands_all)
     for fp in files:                                  # spill no longer needed
         try:
             os.remove(fp)
@@ -467,9 +500,8 @@ def merge_part(plan: dict, cfg, k: int = 0, parts: list | None = None, copc_work
         n_out = len(rec)
     if k == 0 and cfg.stems_enable:
         cands = []
-        for cp in sorted((wd / "pieces").glob("c_*.pkl")):
-            with open(cp, "rb") as fh:
-                cands += pickle.load(fh)
+        for cp in sorted((wd / "pieces").glob("c_*.npz")):
+            cands += _load_cands(cp)
         try:
             for i, c in enumerate(cands):          # renumber ids globally
                 try:
